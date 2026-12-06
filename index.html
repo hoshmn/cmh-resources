@@ -119,12 +119,12 @@
     box-shadow: var(--shadow); font-size: 0.78rem; display: flex; flex-direction: column; gap: 6px;
     border: 1px solid var(--border);
   }
-  .legend-title { font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.68rem; }
+  .legend-title { font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.68rem; margin-top: 4px; }
   .legend-item { display: flex; align-items: center; gap: 8px; }
   .legend-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
   .legend-item { cursor: pointer; user-select: none; transition: opacity 0.15s; }
   .legend-item.off { opacity: 0.4; text-decoration: line-through; }
-  .legend { max-width: 260px; }
+  .legend { max-width: 260px; max-height: calc(100% - 56px); overflow-y: auto; }
   .legend-chips { display: flex; flex-wrap: wrap; gap: 5px; }
   .tag-chip {
     border: 1px solid var(--border); background: var(--bg); color: var(--text);
@@ -369,11 +369,20 @@ const TYPE_COLORS = {
 const TYPE_LABELS = { 'mental health': 'Mental Health', 'community': 'Community', 'integrative health': 'Integrative Health' };
 const DEFAULT_PIN_COLOR = '#7a7a72';
 const activeTypes = new Set(Object.keys(TYPE_COLORS));
-const activeTags = new Set(); // empty = no tag filtering; otherwise a resource needs at least one selected tag
+// Chip filter groups, each read from a comma/semicolon-separated sheet column (first matching header wins).
+// Within a group a resource needs at least one selected chip; across groups every group with a selection must match.
+const CHIP_GROUPS = [
+  { title: 'Service types',               cols: ['tags'],                                                    active: new Set() },
+  { title: 'Populations served', cols: ['populations served', 'populations', 'population served', 'population'], active: new Set() },
+];
 
-function rowTags(row) { return (row.tags || '').split(/[,;]/).map(t => t.trim()).filter(Boolean); }
+function chipValues(row, group) {
+  const col = group.cols.find(c => row[c]);
+  return col ? row[col].split(/[,;]/).map(t => t.trim()).filter(Boolean) : [];
+}
 function passesFilters(row) {
-  return activeTypes.has(typeKey(row)) && (!activeTags.size || rowTags(row).some(t => activeTags.has(t)));
+  return activeTypes.has(typeKey(row)) &&
+    CHIP_GROUPS.every(g => !g.active.size || chipValues(row, g).some(v => g.active.has(v)));
 }
 
 function typeKey(row) { return (row.type || '').trim().toLowerCase(); }
@@ -438,14 +447,17 @@ function applyFilters() {
 
 function buildLegend() {
   const legend = document.getElementById('legend');
-  const allTags = [...new Set([...allMarkers.map(m => m.row), ...unplotted].flatMap(rowTags))].sort((a, b) => a.localeCompare(b));
+  const allRows = [...allMarkers.map(m => m.row), ...unplotted];
   legend.innerHTML = '<div class="legend-title">Type (click to filter)</div>' +
     Object.keys(TYPE_COLORS).map(k =>
       `<div class="legend-item${activeTypes.has(k) ? '' : ' off'}" data-type="${k}"><div class="legend-dot" style="background:${TYPE_COLORS[k]}"></div>${TYPE_LABELS[k]}</div>`
     ).join('') +
-    (allTags.length ? '<div class="legend-title">Tags</div><div class="legend-chips">' +
-      allTags.map(t => `<button type="button" class="tag-chip${activeTags.has(t) ? ' on' : ''}" data-tag="${esc(t)}">${esc(t)}</button>`).join('') +
-      '</div>' : '');
+    CHIP_GROUPS.map((g, gi) => {
+      const values = [...new Set(allRows.flatMap(r => chipValues(r, g)))].sort((a, b) => a.localeCompare(b));
+      return values.length ? `<div class="legend-title">${esc(g.title)}</div><div class="legend-chips">` +
+        values.map(v => `<button type="button" class="tag-chip${g.active.has(v) ? ' on' : ''}" data-group="${gi}" data-tag="${esc(v)}">${esc(v)}</button>`).join('') +
+        '</div>' : '';
+    }).join('');
   legend.querySelectorAll('.legend-item').forEach(el => {
     el.addEventListener('click', () => {
       const k = el.dataset.type;
@@ -457,8 +469,9 @@ function buildLegend() {
   legend.querySelectorAll('.tag-chip').forEach(el => {
     el.addEventListener('click', () => {
       const t = el.dataset.tag;
-      if (activeTags.has(t)) activeTags.delete(t); else activeTags.add(t);
-      el.classList.toggle('on', activeTags.has(t));
+      const active = CHIP_GROUPS[el.dataset.group].active;
+      if (active.has(t)) active.delete(t); else active.add(t);
+      el.classList.toggle('on', active.has(t));
       applyFilters();
     });
   });
@@ -564,6 +577,7 @@ function fitAll() {
 
 // ── MAIN LOAD ──────────────────────────────────────────────────────────────────
 async function loadData() {
+  /*
   const cachedRows = [
     {
       "type": "Mental Health",
@@ -1320,7 +1334,7 @@ async function loadData() {
       "_rowNum": 58
     }
   ]
-
+  */
 
   markerLayer.clearLayers();
   allMarkers = [];
@@ -1330,8 +1344,8 @@ async function loadData() {
 
   let rows;
   try {
-    // rows = await fetchSheetRows();
-    rows = cachedRows;
+    rows = await fetchSheetRows();
+    // rows = cachedRows;
     console.log('Fetched:', {rows});
   } catch(e) {
     setStatus(`Error: ${e.message}`, 'error');
